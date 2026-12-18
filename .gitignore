@@ -54,3 +54,7 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Evidencias contractuales e informes internos
+evidencias informes/
+

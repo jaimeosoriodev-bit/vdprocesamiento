@@ -5,6 +5,7 @@ import logging
 import requests
 import json
 import time
+import threading
 import concurrent.futures
 import config
 
@@ -40,6 +41,16 @@ PK_COL = config.PK_COL or 'numero_peticion'
 OLLAMA_TIMEOUT = max(30, int(config.OLLAMA_TIMEOUT or 60))
 OLLAMA_TEMPERATURE = config.OLLAMA_TEMPERATURE if config.OLLAMA_TEMPERATURE is not None else 0.0
 OLLAMA_HOST = (config.OLLAMA_HOST or 'http://127.0.0.1:11434').replace("localhost", "127.0.0.1")
+OLLAMA_NUM_PARALLEL = max(1, int(getattr(config, "OLLAMA_NUM_PARALLEL", 2) or 2))
+OLLAMA_MAX_CONCURRENCY = max(1, int(getattr(config, "OLLAMA_MAX_CONCURRENCY", OLLAMA_NUM_PARALLEL) or OLLAMA_NUM_PARALLEL))
+OLLAMA_GPU_COOLDOWN_MS = max(0, int(getattr(config, "OLLAMA_GPU_COOLDOWN_MS", 100) or 0))
+OLLAMA_KEEP_ALIVE = getattr(config, "OLLAMA_KEEP_ALIVE", "15m") or "15m"
+OLLAMA_KV_CACHE_TYPE = getattr(config, "OLLAMA_KV_CACHE_TYPE", "q8_0") or "q8_0"
+OLLAMA_MAX_RSS_GB = float(getattr(config, "OLLAMA_MAX_RSS_GB", 20.0) or 20.0)
+OLLAMA_PARALLEL_CLASSES = bool(getattr(config, "OLLAMA_PARALLEL_CLASSES", False))
+
+# Semáforo global para limitar estrictamente cuántas peticiones golpean la GPU local al mismo tiempo
+_ollama_gpu_semaphore = threading.BoundedSemaphore(OLLAMA_MAX_CONCURRENCY)
 
 # Engine Configuration: OLLAMA o JEV
 CLASSIFIER_ENGINE = (config.CLASSIFIER_ENGINE or "OLLAMA").strip().upper()
@@ -84,14 +95,19 @@ def call_ollama(prompt, model=OLLAMA_MODEL, retries=1):
                 "prompt": prompt,
                 "stream": False,
                 "think": False,
-                "keep_alive": "24h",
+                "keep_alive": OLLAMA_KEEP_ALIVE,
                 "options": {
                     "temperature": OLLAMA_TEMPERATURE,
                     "num_predict": 40,
                     "num_ctx": 512
                 }
             }
-            response = http_session.post(OLLAMA_API_URL, json=payload, timeout=OLLAMA_TIMEOUT)
+            with _ollama_gpu_semaphore:
+                try:
+                    response = http_session.post(OLLAMA_API_URL, json=payload, timeout=OLLAMA_TIMEOUT)
+                finally:
+                    if OLLAMA_GPU_COOLDOWN_MS > 0:
+                        time.sleep(OLLAMA_GPU_COOLDOWN_MS / 1000.0)
             response.raise_for_status()
             result = response.json()
             return result.get("response", "").strip()
@@ -277,20 +293,35 @@ def classify_record(asunto, clase, categories, prompt_template):
         # Default to NO_APLICA if not matching any valid category
         return "NO_APLICA"
 
-def ensure_ollama_parallel(num_parallel=4):
+def ensure_ollama_parallel(num_parallel=None):
     """
-    Garantiza que el servicio de Ollama se ejecute con OLLAMA_NUM_PARALLEL=4 por defecto,
-    evitando que opere en modo secuencial mono-hilo (-np 1).
+    Garantiza que el servicio de Ollama se ejecute con paralelismo moderado y optimización
+    de VRAM (Flash Attention, KV Cache cuantizada y 1 solo modelo cargado en memoria).
     """
     import os
     import subprocess
     import shutil
 
-    os.environ["OLLAMA_NUM_PARALLEL"] = str(num_parallel)
-    try:
-        subprocess.run(["launchctl", "setenv", "OLLAMA_NUM_PARALLEL", str(num_parallel)], capture_output=True, text=True, check=False)
-    except Exception:
-        pass
+    if num_parallel is None:
+        num_parallel = OLLAMA_NUM_PARALLEL
+
+    target_env = {
+        "OLLAMA_NUM_PARALLEL": str(num_parallel),
+        "OLLAMA_MAX_LOADED_MODELS": "1",
+        "OLLAMA_FLASH_ATTENTION": "1",
+        "OLLAMA_KV_CACHE_TYPE": OLLAMA_KV_CACHE_TYPE,
+    }
+
+    env_changed = False
+    for k, v in target_env.items():
+        try:
+            prev = subprocess.run(["launchctl", "getenv", k], capture_output=True, text=True, check=False).stdout.strip()
+            if prev != v:
+                env_changed = True
+            subprocess.run(["launchctl", "setenv", k, v], capture_output=True, text=True, check=False)
+        except Exception:
+            pass
+        os.environ[k] = v
 
     is_running = False
     try:
@@ -300,13 +331,13 @@ def ensure_ollama_parallel(num_parallel=4):
     except Exception:
         is_running = False
 
-    needs_restart = False
-    if is_running:
+    needs_restart = is_running and env_changed
+    if is_running and not needs_restart:
         try:
             ps_out = subprocess.run(["ps", "aux"], capture_output=True, text=True).stdout
             for line in ps_out.splitlines():
-                if "llama-server" in line and "-np 1 " in line:
-                    logger.warning(f"Ollama detectado en modo mono-hilo (-np 1). Reiniciando con OLLAMA_NUM_PARALLEL={num_parallel}...")
+                if "llama-server" in line and f"-np {num_parallel} " not in line:
+                    logger.warning(f"Ollama detectado con paralelismo distinto a {num_parallel}. Reiniciando servicio...")
                     needs_restart = True
                     break
         except Exception:
@@ -314,14 +345,16 @@ def ensure_ollama_parallel(num_parallel=4):
 
     if not is_running or needs_restart:
         if needs_restart:
+            logger.info(f"Aplicando perfil de ahorro de RAM/VRAM en Ollama (OLLAMA_NUM_PARALLEL={num_parallel}, KV={OLLAMA_KV_CACHE_TYPE})...")
+            subprocess.run(["pkill", "-9", "-f", "ollama runner"], capture_output=True)
             subprocess.run(["pkill", "-9", "-f", "llama-server"], capture_output=True)
             subprocess.run(["pkill", "-9", "-f", "ollama serve"], capture_output=True)
             subprocess.run(["pkill", "-9", "-f", "Ollama"], capture_output=True)
             time.sleep(1)
 
-        logger.info(f"Iniciando servicio de Ollama con OLLAMA_NUM_PARALLEL={num_parallel}...")
+        logger.info(f"Iniciando servicio de Ollama con OLLAMA_NUM_PARALLEL={num_parallel}, KV={OLLAMA_KV_CACHE_TYPE}, MAX_MODELS=1...")
         env = os.environ.copy()
-        env["OLLAMA_NUM_PARALLEL"] = str(num_parallel)
+        env.update(target_env)
 
         ollama_bin = shutil.which("ollama") or "/usr/local/bin/ollama"
         if os.path.exists(ollama_bin):
@@ -334,12 +367,44 @@ def ensure_ollama_parallel(num_parallel=4):
             try:
                 r = http_session.get(OLLAMA_HOST, timeout=2)
                 if r.status_code == 200:
-                    logger.info(f"Ollama iniciado correctamente con OLLAMA_NUM_PARALLEL={num_parallel}.")
+                    logger.info(f"Ollama iniciado correctamente (OLLAMA_NUM_PARALLEL={num_parallel}, KV={OLLAMA_KV_CACHE_TYPE}).")
                     break
             except Exception:
                 pass
     else:
-        logger.info(f"Servicio Ollama verificado (OLLAMA_NUM_PARALLEL={num_parallel}).")
+        logger.info(f"Servicio Ollama verificado (OLLAMA_NUM_PARALLEL={num_parallel}, KV={OLLAMA_KV_CACHE_TYPE}, Cooldown={OLLAMA_GPU_COOLDOWN_MS}ms).")
+
+def maybe_relieve_ollama_vram():
+    """
+    Guardián de RAM/VRAM: verifica la huella RSS del proceso runner de Ollama entre lotes.
+    Si la caché de tensores Metal/MLX crece por encima de OLLAMA_MAX_RSS_GB, libera y recarga el modelo.
+    """
+    import subprocess
+    try:
+        ps_out = subprocess.run(["ps", "-axo", "rss=,command="], capture_output=True, text=True).stdout
+        max_rss_gb = 0.0
+        for line in ps_out.splitlines():
+            if "ollama runner" in line or "llama-server" in line:
+                parts = line.strip().split(None, 1)
+                if parts and parts[0].isdigit():
+                    rss_gb = int(parts[0]) / (1024 * 1024)
+                    if rss_gb > max_rss_gb:
+                        max_rss_gb = rss_gb
+        if max_rss_gb > OLLAMA_MAX_RSS_GB:
+            logger.warning(f"[VRAM GUARD] Runner de Ollama alcanzó {max_rss_gb:.2f} GiB RSS (límite {OLLAMA_MAX_RSS_GB:.1f} GiB). Purgando caché Metal/VRAM...")
+            http_session.post(OLLAMA_API_URL, json={"model": OLLAMA_MODEL, "keep_alive": 0}, timeout=15)
+            time.sleep(2.0)
+            http_session.post(OLLAMA_API_URL, json={
+                "model": OLLAMA_MODEL,
+                "prompt": "ping",
+                "stream": False,
+                "think": False,
+                "keep_alive": OLLAMA_KEEP_ALIVE,
+                "options": {"num_predict": 1, "num_ctx": 512}
+            }, timeout=30)
+            logger.info("[VRAM GUARD] Caché Metal liberada y modelo recargado limpiamente.")
+    except Exception as e:
+        logger.debug(f"No se pudo verificar RSS de Ollama: {e}")
 
 def check_ollama_model():
     try:
@@ -370,7 +435,7 @@ def check_ollama_model():
                 "prompt": "ping",
                 "stream": False,
                 "think": False,
-                "keep_alive": "24h",
+                "keep_alive": OLLAMA_KEEP_ALIVE,
                 "options": {
                     "num_predict": 1,
                     "num_ctx": 512
@@ -496,12 +561,13 @@ def process_single_class(clase, config_data):
         effective_batch_size = JEV_BATCH_SIZE
         effective_workers = JEV_MAX_WORKERS
     else:
-        effective_batch_size = BATCH_SIZE
-        effective_workers = MAX_WORKERS
+        effective_batch_size = min(int(BATCH_SIZE), 50)
+        effective_workers = max(1, min(int(MAX_WORKERS), OLLAMA_MAX_CONCURRENCY))
 
     logger.info(f"--- [START] Procesando clasificación con IA para: {clase} ({total_pending} pendientes) | Motor: {CLASSIFIER_ENGINE} (Hilos: {effective_workers}, Lote: {effective_batch_size}) ---")
     
     total_processed = 0
+    batch_counter = 0
     start_time_all = time.time()
     
     try:
@@ -600,12 +666,16 @@ def process_single_class(clase, config_data):
                 logger.error(f"[{clase.upper()}] Ningún registro del lote pudo ser procesado por la IA. Abortando clase para evitar bucle.")
                 break
 
+            batch_counter += 1
             batch_duration = time.time() - batch_start
             rate = batch_updates / batch_duration if batch_duration > 0 else 0
             remaining = max(0, total_pending - total_processed)
             logger.info(f"[{clase.upper()}] Lote completado: {batch_updates} registros en {batch_duration:.1f}s ({rate:.1f} reg/s) | Acumulado: {total_processed} | Restantes aprox: {remaining}")
             import sys
             sys.stdout.flush()
+
+            if CLASSIFIER_ENGINE != "JEV" and batch_counter % 5 == 0:
+                maybe_relieve_ollama_vram()
     finally:
         conn.close()
 
@@ -621,7 +691,7 @@ def process_classification(target_class=None):
         return
 
     if CLASSIFIER_ENGINE != "JEV":
-        ensure_ollama_parallel(num_parallel=4)
+        ensure_ollama_parallel(num_parallel=OLLAMA_NUM_PARALLEL)
 
     if target_class:
         if target_class in db_config:
@@ -650,19 +720,29 @@ def process_classification(target_class=None):
             
     conn.close()
 
-    # Phase 2: LLM Classification in PARALLEL across all classes
-    logger.info(f"=== FASE 2: CLASIFICACIÓN PARALELA CON INTELIGENCIA ARTIFICIAL ({len(db_config)} clases simultáneas) ===")
-    
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(db_config)) as class_executor:
-        futures = {
-            class_executor.submit(process_single_class, clase, config_data): clase
-            for clase, config_data in db_config.items()
-        }
-        for future in concurrent.futures.as_completed(futures):
-            clase_name = futures[future]
+    # Phase 2: LLM Classification (Sequential on Local GPU to protect RAM/VRAM, Parallel on Cloud JEV)
+    run_parallel_classes = (CLASSIFIER_ENGINE == "JEV") or OLLAMA_PARALLEL_CLASSES
+    if run_parallel_classes:
+        logger.info(f"=== FASE 2: CLASIFICACIÓN PARALELA CON INTELIGENCIA ARTIFICIAL ({len(db_config)} clases simultáneas) ===")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(db_config)) as class_executor:
+            futures = {
+                class_executor.submit(process_single_class, clase, config_data): clase
+                for clase, config_data in db_config.items()
+            }
+            for future in concurrent.futures.as_completed(futures):
+                clase_name = futures[future]
+                try:
+                    future.result()
+                    logger.info(f"=== Finalizada clasificación completa para: {clase_name} ===")
+                except Exception as e:
+                    logger.error(f"Error procesando clase {clase_name}: {e}")
+    else:
+        logger.info(f"=== FASE 2: CLASIFICACIÓN SECUENCIAL POR CLASE (Protección RAM/VRAM GPU Local: máx {OLLAMA_MAX_CONCURRENCY} hilos GPU, cooldown {OLLAMA_GPU_COOLDOWN_MS}ms) ===")
+        for clase_name, config_data in db_config.items():
             try:
-                future.result()
+                process_single_class(clase_name, config_data)
                 logger.info(f"=== Finalizada clasificación completa para: {clase_name} ===")
+                maybe_relieve_ollama_vram()
             except Exception as e:
                 logger.error(f"Error procesando clase {clase_name}: {e}")
 
@@ -680,8 +760,8 @@ if __name__ == "__main__":
             logger.error("No se pudo autenticar con TypeSafe Jev. Verifica tu token.")
             sys.exit(1)
     else:
-        ensure_ollama_parallel(num_parallel=4)
-        logger.info(f"Usando Ollama Local (Modelo: {OLLAMA_MODEL})")
+        ensure_ollama_parallel(num_parallel=OLLAMA_NUM_PARALLEL)
+        logger.info(f"Usando Ollama Local (Modelo: {OLLAMA_MODEL} | Concurrencia GPU: {OLLAMA_MAX_CONCURRENCY} | Cooldown: {OLLAMA_GPU_COOLDOWN_MS}ms)")
         if not check_ollama_model():
             logger.error("Modelo de Ollama no encontrado. Abortando para evitar errores. Asegurate de tener el modelo instalado.")
             sys.exit(1)

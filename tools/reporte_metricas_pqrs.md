@@ -3,9 +3,9 @@
 ## 1. Resumen General y Asuntos
 Métrica                       | Cantidad  | Porcentaje
 ------------------------------+-----------+-----------
-Con Asunto (Contenido válido) | 1,474,118 | 37.98%    
-Sin Asunto (Vacíos o Nulos)   | 2,407,278 | 62.02%    
-Total de PQRS                 | 3,881,396 | 100.00%   
+Con Asunto (Contenido válido) | 1,710,522 | 41.54%    
+Sin Asunto (Vacíos o Nulos)   | 2,407,278 | 58.46%    
+Total de PQRS                 | 4,117,800 | 100.00%   
 
 ## 2. Cantidad de PQRS por Mes
 Año-Mes | Cantidad de PQRS
@@ -102,52 +102,55 @@ Año-Mes | Cantidad de PQRS
 2026-06 | 65,376          
 2026-07 | 74,105          
 2026-08 | 76,433          
+2026-09 | 80,839          
+2026-10 | 79,599          
+2026-11 | 75,966          
 
 ## 3. Clasificación por Salud
-**Total registros analizados:** 3,881,396
+**Total registros analizados:** 4,117,800
 Estado                              | Cantidad  | Porcentaje
 ------------------------------------+-----------+-----------
-Clasificados Salud (Positivos)      | 96,535    | 2.49%     
-No clasificados (NO APLICA / Otros) | 3,784,861 | 97.51%    
+Clasificados Salud (Positivos)      | 120,783   | 2.93%     
+No clasificados (NO APLICA / Otros) | 3,997,017 | 97.07%    
 
 ### Desglose de Categorías de Salud:
 Subcategoría Salud                                             | Cantidad | % del total salud clasificado
 ---------------------------------------------------------------+----------+------------------------------
-Fallas en la prestación del servicio/humanización del servicio | 30,846   | 31.95%                       
-Negación de citas médicas                                      | 30,660   | 31.76%                       
-Otros                                                          | 22,721   | 23.54%                       
-Negación de Medicamentos                                       | 7,154    | 7.41%                        
-Negación de procedimientos                                     | 5,154    | 5.34%                        
+Fallas en la prestación del servicio/humanización del servicio | 40,474   | 33.51%                       
+Negación de citas médicas                                      | 35,654   | 29.52%                       
+Otros                                                          | 30,104   | 24.92%                       
+Negación de Medicamentos                                       | 8,415    | 6.97%                        
+Negación de procedimientos                                     | 6,136    | 5.08%                        
 
 ## 4. Clasificación por Ruido
-**Total registros analizados:** 3,881,396
+**Total registros analizados:** 4,117,800
 Estado                              | Cantidad  | Porcentaje
 ------------------------------------+-----------+-----------
-Clasificados Ruido (Positivos)      | 14,039    | 0.36%     
-No clasificados (NO APLICA / Otros) | 3,867,357 | 99.64%    
+Clasificados Ruido (Positivos)      | 20,539    | 0.50%     
+No clasificados (NO APLICA / Otros) | 4,097,261 | 99.50%    
 
 ### Desglose de Categorías de Ruido:
 Subcategoría Ruido                                        | Cantidad | % del total ruido clasificado
 ----------------------------------------------------------+----------+------------------------------
-Ruido por comercio (comercio - bar, comercio - gastrobar) | 5,087    | 36.23%                       
-Ruido sin especificar                                     | 2,129    | 15.16%                       
-Ruido por vecinos                                         | 1,902    | 13.55%                       
-Ruido por actividades lúdicas                             | 1,551    | 11.05%                       
-Ruido por construcción                                    | 1,031    | 7.34%                        
-Ruido por tráfico vehicular                               | 753      | 5.36%                        
-Ruido por servicios                                       | 557      | 3.97%                        
-Ruido por industria                                       | 528      | 3.76%                        
-Ruido por ventas ambulantes                               | 480      | 3.42%                        
-Ruido por tráfico aéreo                                   | 21       | 0.15%                        
+Ruido por comercio (comercio - bar, comercio - gastrobar) | 5,809    | 28.28%                       
+Ruido por vecinos                                         | 4,054    | 19.74%                       
+Ruido sin especificar                                     | 2,700    | 13.15%                       
+Ruido por actividades lúdicas                             | 1,992    | 9.70%                        
+Ruido por construcción                                    | 1,957    | 9.53%                        
+Ruido por tráfico vehicular                               | 1,630    | 7.94%                        
+Ruido por ventas ambulantes                               | 873      | 4.25%                        
+Ruido por servicios                                       | 748      | 3.64%                        
+Ruido por industria                                       | 738      | 3.59%                        
+Ruido por tráfico aéreo                                   | 38       | 0.19%                        
 
 ## 5. Clasificación por Maltrato Animal
-**Total registros:** 3,881,396 | **Procesados:** 3,881,396 | **Pendientes:** 0
+**Total registros:** 4,117,800 | **Procesados:** 4,067,414 | **Pendientes:** 50,386
 Estado                                   | Cantidad  | Porcentaje
 -----------------------------------------+-----------+-----------
-Clasificados Maltrato Animal (Positivos) | 19,974    | 0.51%     
-No clasificados (NO APLICA / No Animal)  | 3,861,422 | 99.49%    
+Clasificados Maltrato Animal (Positivos) | 22,228    | 0.54%     
+No clasificados (NO APLICA / No Animal)  | 4,095,572 | 99.46%    
 
 ### Desglose de Categorías de Maltrato Animal:
 Categoría       | Cantidad | % del total clasificado
 ----------------+----------+------------------------
-Maltrato Animal | 19,974   | 100.00%                
+Maltrato Animal | 22,228   | 100.00%                

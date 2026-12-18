@@ -14,7 +14,6 @@ flowchart TD
     subgraph ConfigLayer ["1. Configuracion Desacoplada (12-Factor App)"]
         ENV[".env<br/>(Secretos, Credenciales y URLs)"]
         CFG["config.py<br/>(Modulo Centralizador de Parametros)"]
-        ENV --> CFG
     end
 
     %% ==========================================
@@ -22,7 +21,6 @@ flowchart TD
     %% ==========================================
     subgraph Orchestration ["2. Orquestador del Pipeline"]
         MAIN["main.py<br/>(Controlador Secuencial e Idempotente)"]
-        CFG -.->|Inyecta variables| MAIN
     end
 
     %% ==========================================
@@ -31,9 +29,6 @@ flowchart TD
     subgraph Phase1 ["3. Ingesta Nube y Sincronizacion"]
         AZ_SRC[("Azure Blob Storage<br/>(TCC_Registradas > 4 GB)")]
         DL["download_azure.py<br/>(Descarga Chunks 8MB + Resume .part)"]
-        
-        MAIN -->|Paso 1: Ejecuta| DL
-        AZ_SRC <-->|Streaming cifrado TLS / Auth Azure| DL
     end
 
     %% ==========================================
@@ -42,11 +37,6 @@ flowchart TD
     subgraph Phase2 ["4. Ingesta, Limpieza y Transformacion (ETL)"]
         CSV_TMP["Archivo Local CSV<br/>(Delimitador »)"]
         ETL["etl.py & init_pqrs_structure.py<br/>(Streaming Chunking + execute_values)"]
-        
-        DL -->|Escribe a disco| CSV_TMP
-        MAIN -->|Paso 2: Dispara ETL| ETL
-        CSV_TMP -->|Lectura por lotes 10k| ETL
-        ETL -.->|Purga temporal al finalizar| CSV_TMP
     end
 
     %% ==========================================
@@ -59,16 +49,12 @@ flowchart TD
             T_MAIN[("tcc_registradas<br/>(Tabla Maestra: >3.88M filas)")]
             
             subgraph AnalyticsDomains ["Dominios Analiticos Segregados"]
+                T_DOMAINS["Tablas Hijas por Dominio<br/>(procesado, clasificacion, metodo)"]
                 T_SALUD[("tcc_registradas_salud<br/>(Salud Publica)")]
                 T_RUIDO[("tcc_registradas_ruido<br/>(Convivencia y Ruido)")]
                 T_ANIMAL[("tcc_registradas_maltrato_animal<br/>(Maltrato Animal)")]
             end
         end
-
-        DL <-->|Valida y actualiza LAST_BLOB_SIZE| T_CONF
-        CFG <-->|Carga configuracion dinamica| T_CONF
-        ETL -->|Inserta datos maestros ON CONFLICT DO NOTHING| T_MAIN
-        ETL -->|Inicializa claves primarias pendientes| AnalyticsDomains
     end
 
     %% ==========================================
@@ -79,24 +65,13 @@ flowchart TD
         SQL_FILTER["Filtro SQL de Asuntos Vacios<br/>(metodo_clasificacion = 'VACIO')"]
         ROUTER{"CLASSIFIER_ENGINE<br/>(Selector en .env)"}
         
-        MAIN -->|Paso 3: Dispara Clasificacion| CLASSIFY
-        T_RULES -.->|Taxonomias y prompts| CLASSIFY
-        AnalyticsDomains & T_MAIN <-->|Pre-filtro directo en BD| SQL_FILTER
-        SQL_FILTER -->|Peticiones con Asunto Valido| ROUTER
-        
         subgraph EngineOllama ["Inferencia Local"]
-            OLLAMA["Ollama Server Local<br/>(GPU/Metal - qwen3:32b)"]
+            OLLAMA["Ollama Server Local<br/>(GPU/Metal - llama3.2:3b)"]
         end
         
         subgraph EngineJev ["Inferencia Cloud Tipada"]
             JEV["TypeSafe System One (Jev)<br/>(API Cloud - Choice Questions)"]
         end
-        
-        ROUTER -->|OLLAMA| OLLAMA
-        ROUTER -->|JEV| JEV
-        
-        OLLAMA -->|Persistencia streaming con metodo 'IA'| AnalyticsDomains
-        JEV -->|Persistencia streaming con metodo 'JEV'| AnalyticsDomains
     end
 
     %% ==========================================
@@ -104,19 +79,11 @@ flowchart TD
     %% ==========================================
     subgraph Phase45 ["7. Respaldo y Persistencia Remota"]
         COND{"¿Hubo nuevos registros?<br/>(inserted_count > 0)"}
+        SKIP["Omitir Backup<br/>(Evita transferencias redundantes)"]
         DUMP["dump_db.py<br/>(pg_dump via Docker CLI)"]
         SQL_FILE["pqrs_dump_*.sql<br/>(Snapshot Local)"]
         MINIO_SCRIPT["upload_minio.py<br/>(Cliente Boto3 S3 + tqdm)"]
         MINIO_BUCKET[("MinIO Object Storage<br/>(S3 Bucket Corporativo)")]
-        
-        MAIN -->|Evaluacion de inserciones| COND
-        COND -->|No| SKIP["Omitir Backup<br/>(Evita transferencias redundantes)"]
-        COND -->|Si| DUMP
-        DUMP -->|Genera instantanea| SQL_FILE
-        MAIN -->|Paso 5: Subida| MINIO_SCRIPT
-        SQL_FILE --> MINIO_SCRIPT
-        MINIO_SCRIPT -->|Upload seguro S3| MINIO_BUCKET
-        MINIO_SCRIPT -.->|os.remove tras exito| SQL_FILE
     end
 
     %% ==========================================
@@ -127,9 +94,61 @@ flowchart TD
         TOOL_SALUD["reporte_porcentajes_salud.py<br/>(Genera reporte_porcentajes_salud.md)"]
         TOOL_ANIMAL["export_maltrato_animal_mensual.py<br/>(Genera CSV mensual)"]
         TOOL_MIGRATE["init_maltrato_animal.py<br/>(Migracion DDL e indices parciales)"]
-        
-        AnalyticsDomains -.->|Consultas analiticas y auditoria| ToolsSuite
     end
+
+    %% ==========================================
+    %% RELACIONES Y FLUJO ENTRE NODOS
+    %% ==========================================
+    %% 1. Configuracion y Orquestacion
+    ENV --> CFG
+    CFG -.->|Inyecta variables| MAIN
+    CFG <-->|Carga configuracion dinamica| T_CONF
+
+    %% 2. Fase 1: Ingesta Azure
+    MAIN -->|Paso 1: Ejecuta| DL
+    AZ_SRC <-->|Streaming cifrado TLS / Auth Azure| DL
+    DL <-->|Valida y actualiza LAST_BLOB_SIZE| T_CONF
+    DL -->|Escribe a disco| CSV_TMP
+
+    %% 3. Fase 2: ETL y Base de Datos
+    MAIN -->|Paso 2: Dispara ETL| ETL
+    CSV_TMP -->|Lectura por lotes 10k| ETL
+    ETL -.->|Purga temporal al finalizar| CSV_TMP
+    ETL -->|Inserta datos maestros ON CONFLICT DO NOTHING| T_MAIN
+    ETL -->|Inicializa claves primarias pendientes| T_DOMAINS
+    T_DOMAINS --> T_SALUD
+    T_DOMAINS --> T_RUIDO
+    T_DOMAINS --> T_ANIMAL
+
+    %% 4. Fase 3: Clasificacion IA
+    MAIN -->|Paso 3: Dispara Clasificacion| CLASSIFY
+    T_RULES -.->|Taxonomias y prompts| CLASSIFY
+    CLASSIFY --> SQL_FILTER
+    T_MAIN <-->|Pre-filtro directo en BD| SQL_FILTER
+    T_DOMAINS <-->|Marca VACIO / Lee pendientes| SQL_FILTER
+    SQL_FILTER -->|Peticiones con Asunto Valido| ROUTER
+    ROUTER -->|OLLAMA| OLLAMA
+    ROUTER -->|JEV| JEV
+    OLLAMA -->|Persistencia por lotes metodo 'IA'| T_DOMAINS
+    JEV -->|Persistencia por lotes metodo 'JEV'| T_DOMAINS
+
+    %% 5. Fases 4 y 5: Backup y MinIO
+    MAIN -->|Evaluacion de inserciones| COND
+    COND -->|No| SKIP
+    COND -->|Si| DUMP
+    DUMP -->|Genera instantanea| SQL_FILE
+    MAIN -->|Paso 5: Subida| MINIO_SCRIPT
+    SQL_FILE --> MINIO_SCRIPT
+    MINIO_SCRIPT -->|Upload seguro S3| MINIO_BUCKET
+    MINIO_SCRIPT -.->|os.remove tras exito| SQL_FILE
+
+    %% 6. Suite de Herramientas y Auditoria
+    T_SALUD -.->|Consultas analiticas| TOOL_METRICS
+    T_RUIDO -.->|Consultas analiticas| TOOL_METRICS
+    T_ANIMAL -.->|Consultas analiticas| TOOL_METRICS
+    T_SALUD -.->|Reporte Salud| TOOL_SALUD
+    T_ANIMAL -.->|Serie historica mensual| TOOL_ANIMAL
+    TOOL_MIGRATE -.->|DDL e indices| T_ANIMAL
 ```
 
 ---

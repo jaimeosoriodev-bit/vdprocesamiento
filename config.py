@@ -6,8 +6,8 @@ from dotenv import load_dotenv
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# Load .env
-load_dotenv()
+# Load .env (override=True para que los límites locales de VRAM prevalezcan sobre ~/.zshrc)
+load_dotenv(override=True)
 
 # Database Configuration
 DB_CONFIG = {
@@ -28,6 +28,13 @@ CONTAINER_NAME = None
 BLOB_NAME = None
 OLLAMA_API_URL = os.getenv("OLLAMA_API_URL", "http://127.0.0.1:11434/api/generate")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+OLLAMA_NUM_PARALLEL = int(os.getenv("OLLAMA_NUM_PARALLEL", "2"))
+OLLAMA_MAX_CONCURRENCY = int(os.getenv("OLLAMA_MAX_CONCURRENCY", str(OLLAMA_NUM_PARALLEL)))
+OLLAMA_GPU_COOLDOWN_MS = int(os.getenv("OLLAMA_GPU_COOLDOWN_MS", "100"))
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "15m")
+OLLAMA_KV_CACHE_TYPE = os.getenv("OLLAMA_KV_CACHE_TYPE", "q8_0")
+OLLAMA_MAX_RSS_GB = float(os.getenv("OLLAMA_MAX_RSS_GB", "20.0"))
+OLLAMA_PARALLEL_CLASSES = os.getenv("OLLAMA_PARALLEL_CLASSES", "false").strip().lower() in ("1", "true", "yes")
 BATCH_SIZE = None
 MAX_WORKERS = None
 CHUNK_SIZE = None
